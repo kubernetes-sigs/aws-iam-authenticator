@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Go 1.27.3+ (see `.go-version`)
+- Go 1.27.4+ (see `.go-version`)
 - Docker
 - AWS CLI with credentials configured
 - `jq`
