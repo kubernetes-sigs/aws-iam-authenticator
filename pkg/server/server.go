@@ -140,11 +140,6 @@ func New(ctx context.Context, cfg config.Config) *Server {
 
 	// create a logrus logger for HTTP error logs
 	errLog := logrus.WithField("http", "error").Writer()
-	defer func() {
-		if err := errLog.Close(); err != nil {
-			logrus.WithError(err).Warn("error closing error log writer")
-		}
-	}()
 
 	logrus.Infof("listening on %s", listener.Addr())
 	logrus.Infof("reconfigure your apiserver with `--authentication-token-webhook-config-file=%s` to enable (assuming default hostPath mounts)", c.GenerateKubeconfigPath)
@@ -156,6 +151,7 @@ func New(ctx context.Context, cfg config.Config) *Server {
 	}
 	c.listener = listener
 	c.internalHandler = internalHandler
+	c.errLog = errLog
 	return c
 }
 
@@ -166,6 +162,7 @@ func (c *Server) Run(stopCh <-chan struct{}) {
 		if err := c.listener.Close(); err != nil {
 			logrus.WithError(err).Warn("error closing listener")
 		}
+		c.closeErrLog()
 	}()
 
 	go func() {
@@ -205,6 +202,17 @@ func (c *Server) Close() {
 
 	if err := c.httpServer.Shutdown(ctxTimeout); err != nil {
 		logrus.WithError(err).Error("could not gracefully shutdown http server")
+	}
+
+	c.closeErrLog()
+}
+
+func (c *Server) closeErrLog() {
+	if c.errLog == nil {
+		return
+	}
+	if err := c.errLog.Close(); err != nil {
+		logrus.WithError(err).Warn("error closing error log writer")
 	}
 }
 
