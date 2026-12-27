@@ -6,14 +6,19 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/sirupsen/logrus"
 	authenticationv1beta1 "k8s.io/api/authentication/v1beta1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/cache"
@@ -1124,4 +1129,83 @@ func TestCallBackForFileLoad(t *testing.T) {
 	if newMapper.mappers[1].Name() != "MountedFile" {
 		t.Errorf("Fail in TestCallBackForFileLoad: unpected mapper mode")
 	}
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestServerLogsHTTPErrors(t *testing.T) {
+	prevOut := logrus.StandardLogger().Out
+	prevFormatter := logrus.StandardLogger().Formatter
+	logBuf := &syncBuffer{}
+	logrus.SetOutput(logBuf)
+	logrus.SetFormatter(&logrus.TextFormatter{DisableColors: true})
+	t.Cleanup(func() {
+		logrus.SetOutput(prevOut)
+		logrus.SetFormatter(prevFormatter)
+	})
+
+	tmpDir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cfg := config.Config{
+		ClusterID:              "test-cluster",
+		HostPort:               0,
+		HealthPort:             0,
+		StateDir:               tmpDir,
+		KubeconfigPregenerated: true,
+		GenerateKubeconfigPath: filepath.Join(tmpDir, "kubeconfig"),
+		Region:                 "us-east-1",
+		BackendMode:            []string{},
+		Address:                "127.0.0.1",
+	}
+
+	srv := New(ctx, cfg)
+	if srv.errLog == nil {
+		t.Fatal("expected errLog writer to be retained on Server")
+	}
+
+	stopCh := make(chan struct{})
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		srv.Run(stopCh)
+	}()
+	t.Cleanup(func() {
+		close(stopCh)
+		srv.Close()
+		<-runDone
+	})
+
+	// Send non-TLS bytes to trigger an HTTP server TLS handshake error.
+	conn, err := net.DialTimeout("tcp", srv.listener.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("failed to connect to TLS listener: %v", err)
+	}
+	_, _ = conn.Write([]byte("not-a-tls-handshake\r\n"))
+	_ = conn.Close()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(logBuf.String(), "TLS handshake error") {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("expected HTTP TLS handshake error to be logged, got logs:\n%s", logBuf.String())
 }

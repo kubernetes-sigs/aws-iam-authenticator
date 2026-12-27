@@ -17,6 +17,7 @@ limitations under the License.
 package server
 
 import (
+	"io"
 	"net"
 	"net/http"
 
@@ -31,6 +32,7 @@ type Server struct {
 	httpServer      http.Server
 	listener        net.Listener
 	internalHandler *handler
+	errLog          *io.PipeWriter
 }
 
 // BackendMapper is the interface implemented by all IAM identity mapping backends.
